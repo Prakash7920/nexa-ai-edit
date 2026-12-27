@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
-import type { AspectRatio, CaptionItem, CaptionStyleId, CutRegion, ExportRange } from '../types';
+import type {
+  AspectRatio,
+  BrandKit,
+  CaptionItem,
+  CaptionStyleId,
+  CutRegion,
+  ExportRange,
+} from '../types';
 import { downloadBlob, pickSupportedWebmMime, toSrt, toVtt } from '../utils/format';
 import { mergeCutIntervals } from '../utils/audio';
 import { renderStudioFrame } from '../utils/renderer';
@@ -21,6 +28,10 @@ interface ExportModalProps {
   fontSize: number;
   watermark: boolean;
   wordHighlight: boolean;
+  autoZoom: boolean;
+  zoomStrength: number;
+  brandKit: BrandKit;
+  logoImg: HTMLImageElement | null;
   captions: CaptionItem[];
   cuts: CutRegion[];
   waveform: Float32Array;
@@ -43,6 +54,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   fontSize,
   watermark,
   wordHighlight,
+  autoZoom,
+  zoomStrength,
+  brandKit,
+  logoImg,
   captions,
   cuts,
   waveform,
@@ -161,6 +176,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             fontSize,
             watermark,
             wordHighlight,
+            autoZoom,
+            zoomStrength,
+            brandKit,
+            logoImg,
             captions,
             waveform,
           });

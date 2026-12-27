@@ -25,6 +25,11 @@ No backend servers, no paid API keys, no cloud video uploads — everything runs
 - **Real Client-Side Export**
   - **MP4 export** via lazy-loaded `@ffmpeg/ffmpeg` WASM (H.264/AAC) with automatic fallback to instant **`.webm`**
   - `.SRT`, `.VTT`, and `.JSON` project export + multi-project `localStorage` saving
+- **Phase 3 Creator Power Features (Pro Kit Tab)**
+  - **Dynamic Auto Punch-In Zoom** driven by smoothed audio energy peaks (adjustable intensity)
+  - **Local Background Music (BGM) Mixer** — load any royalty-free MP3/WAV with volume, loop, and real-time **auto-ducking** while speaking
+  - **Brand Kit & Logo Watermark** — custom PNG logo overlay (4 corner positions + scale), custom watermark text, font picker (System/Tamil, Impact, Serif, Mono), and accent highlight color
+  - **1-Click YouTube Thumbnail Frame Grabber** — exports a sharp `1280×720` PNG thumbnail with bold title typography & badge pill
 
 ## Quick Start
 

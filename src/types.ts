@@ -1,8 +1,27 @@
 export type ViewMode = 'studio' | 'clipper' | 'prompt';
 export type AspectRatio = '16:9' | '9:16';
 export type CaptionStyleId = 'pop' | 'neon' | 'minimal' | 'tamil';
-export type InspectorTab = 'captions' | 'style' | 'silence';
+export type InspectorTab = 'captions' | 'style' | 'silence' | 'pro';
 export type PromptThemeId = 'violet' | 'cyan' | 'sunset' | 'emerald';
+export type LogoCorner = 'tr' | 'tl' | 'br' | 'bl';
+export type BrandFontId = 'system' | 'impact' | 'serif' | 'mono';
+
+export interface BrandKit {
+  watermarkText: string;
+  accentColor: string;
+  logoDataUrl: string | null;
+  logoCorner: LogoCorner;
+  logoScale: number; // percentage 60..160
+  fontId: BrandFontId;
+}
+
+export interface BgmSettings {
+  name: string | null;
+  volume: number; // 0..100
+  ducking: boolean;
+  duckLevel: number; // 0..60 (% of volume while speaking)
+  loop: boolean;
+}
 
 export interface CaptionItem {
   id: number;
@@ -56,6 +75,9 @@ export interface SavedProject {
   fontSize: number;
   watermark: boolean;
   wordHighlight: boolean;
+  autoZoom?: boolean;
+  zoomStrength?: number;
+  brandKit?: BrandKit;
   captions: CaptionItem[];
   cuts: CutRegion[];
 }

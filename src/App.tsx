@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type {
   AspectRatio,
+  BgmSettings,
+  BrandKit,
   CaptionItem,
   CaptionStyleId,
   CutRegion,
@@ -20,6 +22,7 @@ import {
   mergeCutIntervals,
 } from './utils/audio';
 import { parseSrtOrVtt } from './utils/format';
+import { DEFAULT_BRAND_KIT } from './utils/renderer';
 import { analyzeViralClips } from './utils/viral';
 import { deleteProject, loadSavedProjects, saveProject } from './utils/storage';
 import { Header } from './components/Header';
@@ -48,6 +51,17 @@ export function App() {
   const [watermark, setWatermark] = useState(true);
   const [wordHighlight, setWordHighlight] = useState(true);
   const [skipCuts, setSkipCuts] = useState(true);
+  const [autoZoom, setAutoZoom] = useState(true);
+  const [zoomStrength, setZoomStrength] = useState(12);
+  const [brandKit, setBrandKit] = useState<BrandKit>(DEFAULT_BRAND_KIT);
+  const [logoImg, setLogoImg] = useState<HTMLImageElement | null>(null);
+  const [bgm, setBgm] = useState<BgmSettings>({
+    name: null,
+    volume: 45,
+    ducking: true,
+    duckLevel: 25,
+    loop: true,
+  });
   const [captions, setCaptions] = useState<CaptionItem[]>(DEFAULT_CAPTIONS);
   const [cuts, setCuts] = useState<CutRegion[]>([]);
   const [waveform, setWaveform] = useState<Float32Array>(() =>
@@ -85,6 +99,8 @@ export function App() {
 
   // Refs for smooth animation loop
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmUrlRef = useRef<string | null>(null);
   const videoUrlRef = useRef<string | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const srtInputRef = useRef<HTMLInputElement | null>(null);
@@ -92,6 +108,39 @@ export function App() {
   const flashTimerRef = useRef(0);
 
   timeRef.current = currentTime;
+
+  // Keep HTMLImageElement synced with brandKit.logoDataUrl
+  useEffect(() => {
+    if (!brandKit.logoDataUrl) {
+      setLogoImg(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => setLogoImg(img);
+    img.src = brandKit.logoDataUrl;
+  }, [brandKit.logoDataUrl]);
+
+  // Sync local BGM playback + real-time auto-ducking with speaking energy
+  useEffect(() => {
+    const el = bgmAudioRef.current;
+    if (!el || !bgm.name) return;
+    el.loop = bgm.loop;
+    el.playbackRate = speed;
+    if (playing) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  }, [playing, bgm.name, bgm.loop, speed]);
+
+  useEffect(() => {
+    const el = bgmAudioRef.current;
+    if (!el || !bgm.name) return;
+    const bin = Math.min(waveform.length - 1, Math.max(0, Math.floor(currentTime * 10)));
+    const speaking = (waveform[bin] ?? 0) > 0.2;
+    const baseVol = Math.max(0, Math.min(1, bgm.volume / 100));
+    el.volume = bgm.ducking && speaking ? baseVol * (bgm.duckLevel / 100) : baseVol;
+  }, [currentTime, waveform, bgm]);
 
   const seek = useCallback(
     (t: number) => {
@@ -101,8 +150,11 @@ export function App() {
       if (mode === 'video' && videoElRef.current) {
         videoElRef.current.currentTime = clamped;
       }
+      if (bgmAudioRef.current && bgm.name && bgmAudioRef.current.duration) {
+        bgmAudioRef.current.currentTime = clamped % bgmAudioRef.current.duration;
+      }
     },
-    [duration, mode],
+    [duration, mode, bgm.name],
   );
 
   // Playback loop with live silence/cut skipping
@@ -317,6 +369,47 @@ export function App() {
     [captions, waveform, clipTargetLen, addToast],
   );
 
+  const handleUploadLogo = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setBrandKit((prev) => ({ ...prev, logoDataUrl: reader.result as string }));
+        addToast(`Logo "${file.name}" applied!`, 'ok');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearLogo = () => {
+    setBrandKit((prev) => ({ ...prev, logoDataUrl: null }));
+    addToast('Removed custom logo.', 'ok');
+  };
+
+  const handleUploadBgm = (file: File) => {
+    if (bgmUrlRef.current) URL.revokeObjectURL(bgmUrlRef.current);
+    const url = URL.createObjectURL(file);
+    bgmUrlRef.current = url;
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.src = url;
+      bgmAudioRef.current.load();
+    }
+    setBgm((prev) => ({ ...prev, name: file.name }));
+    addToast(`BGM "${file.name}" loaded (auto-ducking ready)!`, 'ok');
+  };
+
+  const handleClearBgm = () => {
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.pause();
+      bgmAudioRef.current.removeAttribute('src');
+    }
+    if (bgmUrlRef.current) {
+      URL.revokeObjectURL(bgmUrlRef.current);
+      bgmUrlRef.current = null;
+    }
+    setBgm((prev) => ({ ...prev, name: null }));
+    addToast('Removed background music.', 'ok');
+  };
+
   const handleSaveProject = () => {
     const project: SavedProject = {
       id: projectId,
@@ -330,6 +423,9 @@ export function App() {
       fontSize,
       watermark,
       wordHighlight,
+      autoZoom,
+      zoomStrength,
+      brandKit,
       captions,
       cuts,
     };
@@ -349,6 +445,9 @@ export function App() {
     setFontSize(p.fontSize);
     setWatermark(p.watermark);
     setWordHighlight(p.wordHighlight);
+    if (typeof p.autoZoom === 'boolean') setAutoZoom(p.autoZoom);
+    if (typeof p.zoomStrength === 'number') setZoomStrength(p.zoomStrength);
+    if (p.brandKit) setBrandKit(p.brandKit);
     setCaptions(p.captions);
     setCuts(p.cuts);
     if (mode === 'demo') {
@@ -392,6 +491,7 @@ export function App() {
         onChange={handleSrtSelected}
       />
       <video ref={videoElRef} playsInline style={{ display: 'none' }} />
+      <audio ref={bgmAudioRef} style={{ display: 'none' }} />
 
       <Header
         view={view}
@@ -426,6 +526,11 @@ export function App() {
           watermark={watermark}
           wordHighlight={wordHighlight}
           skipCuts={skipCuts}
+          autoZoom={autoZoom}
+          zoomStrength={zoomStrength}
+          brandKit={brandKit}
+          logoImg={logoImg}
+          bgm={bgm}
           captions={captions}
           cuts={cuts}
           waveform={waveform}
@@ -444,6 +549,14 @@ export function App() {
           onChangeWatermark={setWatermark}
           onChangeWordHighlight={setWordHighlight}
           onChangeSkipCuts={setSkipCuts}
+          onChangeAutoZoom={setAutoZoom}
+          onChangeZoomStrength={setZoomStrength}
+          onChangeBrandKit={setBrandKit}
+          onUploadLogo={handleUploadLogo}
+          onClearLogo={handleClearLogo}
+          onUploadBgm={handleUploadBgm}
+          onChangeBgm={setBgm}
+          onClearBgm={handleClearBgm}
           onResetDemo={resetDemo}
           onUpdateCaptions={setCaptions}
           onUpdateCuts={setCuts}
@@ -495,6 +608,10 @@ export function App() {
         fontSize={fontSize}
         watermark={watermark}
         wordHighlight={wordHighlight}
+        autoZoom={autoZoom}
+        zoomStrength={zoomStrength}
+        brandKit={brandKit}
+        logoImg={logoImg}
         captions={captions}
         cuts={cuts}
         waveform={waveform}

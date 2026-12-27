@@ -3,27 +3,35 @@ import {
   AudioLines,
   Cpu,
   FileText,
+  Image as ImageIcon,
   Loader2,
   Mic,
+  Music,
   Pause,
   Play,
   Plus,
   RotateCcw,
   Scissors,
   Sliders,
+  Sparkles,
+  Upload,
   Video,
   X,
 } from 'lucide-react';
 import type {
   AspectRatio,
+  BgmSettings,
+  BrandFontId,
+  BrandKit,
   CaptionItem,
   CaptionStyleId,
   CutRegion,
   InspectorTab,
+  LogoCorner,
 } from '../types';
-import { clamp, fmtTime } from '../utils/format';
+import { clamp, downloadBlob, fmtTime } from '../utils/format';
 import { detectSilenceRegions, mergeCutIntervals } from '../utils/audio';
-import { renderStudioFrame } from '../utils/renderer';
+import { renderStudioFrame, renderThumbnailBlob } from '../utils/renderer';
 
 interface StudioEditorProps {
   mode: 'demo' | 'video';
@@ -42,6 +50,11 @@ interface StudioEditorProps {
   watermark: boolean;
   wordHighlight: boolean;
   skipCuts: boolean;
+  autoZoom: boolean;
+  zoomStrength: number;
+  brandKit: BrandKit;
+  logoImg: HTMLImageElement | null;
+  bgm: BgmSettings;
   captions: CaptionItem[];
   cuts: CutRegion[];
   waveform: Float32Array;
@@ -60,6 +73,14 @@ interface StudioEditorProps {
   onChangeWatermark: (v: boolean) => void;
   onChangeWordHighlight: (v: boolean) => void;
   onChangeSkipCuts: (v: boolean) => void;
+  onChangeAutoZoom: (v: boolean) => void;
+  onChangeZoomStrength: (v: number) => void;
+  onChangeBrandKit: (next: BrandKit) => void;
+  onUploadLogo: (file: File) => void;
+  onClearLogo: () => void;
+  onUploadBgm: (file: File) => void;
+  onChangeBgm: (next: BgmSettings) => void;
+  onClearBgm: () => void;
   onResetDemo: () => void;
   onUpdateCaptions: (next: CaptionItem[]) => void;
   onUpdateCuts: (next: CutRegion[]) => void;
@@ -86,6 +107,11 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   watermark,
   wordHighlight,
   skipCuts,
+  autoZoom,
+  zoomStrength,
+  brandKit,
+  logoImg,
+  bgm,
   captions,
   cuts,
   waveform,
@@ -104,6 +130,14 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onChangeWatermark,
   onChangeWordHighlight,
   onChangeSkipCuts,
+  onChangeAutoZoom,
+  onChangeZoomStrength,
+  onChangeBrandKit,
+  onUploadLogo,
+  onClearLogo,
+  onUploadBgm,
+  onChangeBgm,
+  onClearBgm,
   onResetDemo,
   onUpdateCaptions,
   onUpdateCuts,
@@ -120,9 +154,13 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const [dictating, setDictating] = useState(false);
   const [whisperModel, setWhisperModel] = useState('Xenova/whisper-tiny');
   const [whisperLang, setWhisperLang] = useState('auto');
+  const [thumbTitle, setThumbTitle] = useState('₹0 AI VIDEO EDITOR!');
+  const [thumbBadge, setThumbBadge] = useState('FREE HACK');
 
   const previewRef = useRef<HTMLCanvasElement | null>(null);
   const timelineRef = useRef<HTMLCanvasElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const scrubbingRef = useRef(false);
 
@@ -148,6 +186,10 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       fontSize,
       watermark,
       wordHighlight,
+      autoZoom,
+      zoomStrength,
+      brandKit,
+      logoImg,
       captions,
       waveform,
     });
@@ -161,6 +203,10 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     fontSize,
     watermark,
     wordHighlight,
+    autoZoom,
+    zoomStrength,
+    brandKit,
+    logoImg,
     captions,
     waveform,
     videoElRef,
@@ -415,13 +461,19 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
               className={`insp-tab ${inspTab === 'style' ? 'active' : ''}`}
               onClick={() => setInspTab('style')}
             >
-              <Sliders size={12} /> Style & Crop
+              <Sliders size={12} /> Style
             </button>
             <button
               className={`insp-tab ${inspTab === 'silence' ? 'active' : ''}`}
               onClick={() => setInspTab('silence')}
             >
-              <AudioLines size={12} /> Silence Cut
+              <AudioLines size={12} /> Silence
+            </button>
+            <button
+              className={`insp-tab ${inspTab === 'pro' ? 'active' : ''}`}
+              onClick={() => setInspTab('pro')}
+            >
+              <Sparkles size={12} /> Pro Kit
             </button>
           </div>
 
@@ -680,6 +732,278 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
                   </div>
                 ))
               )}
+            </div>
+          )}
+
+          {inspTab === 'pro' && (
+            <div className="insp-pane">
+              <input
+                ref={logoInputRef}
+                type="file"
+                className="hidden-input"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadLogo(file);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={bgmInputRef}
+                type="file"
+                className="hidden-input"
+                accept="audio/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadBgm(file);
+                  e.target.value = '';
+                }}
+              />
+
+              {/* 1. Dynamic Auto Punch-In Zoom */}
+              <div className="whisper-box">
+                <div className="whisper-title">
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Sparkles size={13} /> Dynamic Auto Punch-In Zoom
+                  </span>
+                  <span style={{ fontSize: 10, color: autoZoom ? 'var(--success)' : 'var(--text-dim)' }}>
+                    {autoZoom ? 'ON' : 'OFF'}
+                  </span>
+                </div>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoZoom}
+                    onChange={(e) => onChangeAutoZoom(e.target.checked)}
+                  />
+                  Smoothly zoom in on energetic peaks
+                </label>
+                <div className="field">
+                  <label>Zoom Intensity <span>+{(zoomStrength / 100).toFixed(2)}x</span></label>
+                  <input
+                    type="range"
+                    min={4}
+                    max={20}
+                    value={zoomStrength}
+                    disabled={!autoZoom}
+                    onChange={(e) => onChangeZoomStrength(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+
+              {/* 2. Local BGM Mixer & Auto-Ducking */}
+              <div className="cap-card" style={{ gap: 8 }}>
+                <div className="panel-title" style={{ color: '#d4ccff' }}>
+                  <Music size={12} /> Local BGM Mixer (Auto-Duck)
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    className="btn-cyan btn-sm"
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => bgmInputRef.current?.click()}
+                  >
+                    <Upload size={12} /> {bgm.name ? 'Replace MP3/WAV' : 'Upload BGM Audio'}
+                  </button>
+                  {bgm.name && (
+                    <button className="btn-danger btn-sm btn-icon" title="Remove BGM" onClick={onClearBgm}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+                {bgm.name && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    Track: {bgm.name}
+                  </div>
+                )}
+                <div className="field">
+                  <label>BGM Volume <span>{bgm.volume}%</span></label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={bgm.volume}
+                    onChange={(e) => onChangeBgm({ ...bgm, volume: Number(e.target.value) })}
+                  />
+                </div>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={bgm.ducking}
+                    onChange={(e) => onChangeBgm({ ...bgm, ducking: e.target.checked })}
+                  />
+                  Auto-duck BGM while speaking
+                </label>
+                {bgm.ducking && (
+                  <div className="field">
+                    <label>Volume While Speaking <span>{bgm.duckLevel}%</span></label>
+                    <input
+                      type="range"
+                      min={5}
+                      max={65}
+                      value={bgm.duckLevel}
+                      onChange={(e) => onChangeBgm({ ...bgm, duckLevel: Number(e.target.value) })}
+                    />
+                  </div>
+                )}
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={bgm.loop}
+                    onChange={(e) => onChangeBgm({ ...bgm, loop: e.target.checked })}
+                  />
+                  Loop track
+                </label>
+              </div>
+
+              {/* 3. Brand Kit & Custom PNG Logo */}
+              <div className="cap-card" style={{ gap: 8 }}>
+                <div className="panel-title" style={{ color: '#d4ccff' }}>
+                  <Sliders size={12} /> Brand Kit & Logo Watermark
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    className="btn-sm"
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => logoInputRef.current?.click()}
+                  >
+                    <Upload size={12} /> {brandKit.logoDataUrl ? 'Change PNG Logo' : 'Upload PNG Logo'}
+                  </button>
+                  {brandKit.logoDataUrl && (
+                    <button className="btn-danger btn-sm btn-icon" title="Remove logo" onClick={onClearLogo}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+                <div className="field">
+                  <label>Watermark Text (used when no logo)</label>
+                  <input
+                    type="text"
+                    value={brandKit.watermarkText}
+                    onChange={(e) => onChangeBrandKit({ ...brandKit, watermarkText: e.target.value })}
+                    placeholder="NEXA AI EDIT"
+                  />
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>Corner</label>
+                    <select
+                      value={brandKit.logoCorner}
+                      onChange={(e) =>
+                        onChangeBrandKit({ ...brandKit, logoCorner: e.target.value as LogoCorner })
+                      }
+                    >
+                      <option value="tr">Top Right</option>
+                      <option value="tl">Top Left</option>
+                      <option value="br">Bottom Right</option>
+                      <option value="bl">Bottom Left</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Caption Font</label>
+                    <select
+                      value={brandKit.fontId}
+                      onChange={(e) =>
+                        onChangeBrandKit({ ...brandKit, fontId: e.target.value as BrandFontId })
+                      }
+                    >
+                      <option value="system">System / Tamil</option>
+                      <option value="impact">Impact Bold</option>
+                      <option value="serif">Modern Serif</option>
+                      <option value="mono">Tech Mono</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label>Logo Size <span>{brandKit.logoScale}%</span></label>
+                    <input
+                      type="range"
+                      min={60}
+                      max={160}
+                      value={brandKit.logoScale}
+                      onChange={(e) =>
+                        onChangeBrandKit({ ...brandKit, logoScale: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Accent Color</label>
+                    <input
+                      type="color"
+                      value={brandKit.accentColor}
+                      onChange={(e) => onChangeBrandKit({ ...brandKit, accentColor: e.target.value })}
+                      style={{
+                        width: '100%',
+                        height: 30,
+                        padding: 2,
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                        background: '#0d1018',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. 1-Click YouTube Thumbnail Frame Grabber */}
+              <div className="cap-card" style={{ gap: 8 }}>
+                <div className="panel-title" style={{ color: '#d4ccff' }}>
+                  <ImageIcon size={12} /> YouTube Thumbnail Grabber
+                </div>
+                <div className="field">
+                  <label>Bold Thumbnail Title</label>
+                  <input
+                    type="text"
+                    value={thumbTitle}
+                    onChange={(e) => setThumbTitle(e.target.value)}
+                    placeholder="WATCH THIS FIRST!"
+                  />
+                </div>
+                <div className="field">
+                  <label>Badge Pill Text</label>
+                  <input
+                    type="text"
+                    value={thumbBadge}
+                    onChange={(e) => setThumbBadge(e.target.value)}
+                    placeholder="FREE HACK"
+                  />
+                </div>
+                <button
+                  className="btn-primary btn-sm"
+                  style={{ justifyContent: 'center' }}
+                  onClick={async () => {
+                    const blob = await renderThumbnailBlob(
+                      {
+                        mode,
+                        videoEl: videoElRef.current,
+                        time: currentTime,
+                        cropX,
+                        style: styleId,
+                        posY,
+                        fontSize,
+                        watermark,
+                        wordHighlight,
+                        autoZoom: false,
+                        brandKit,
+                        logoImg,
+                        captions,
+                        waveform,
+                      },
+                      thumbTitle,
+                      thumbBadge,
+                    );
+                    if (!blob) {
+                      onToast('Could not generate thumbnail PNG.', 'err');
+                      return;
+                    }
+                    downloadBlob(blob, 'nexa-youtube-thumbnail.png');
+                    onToast('Downloaded 1280×720 YouTube thumbnail PNG!', 'ok');
+                  }}
+                >
+                  <ImageIcon size={13} /> Grab Thumbnail PNG (1280×720)
+                </button>
+              </div>
             </div>
           )}
         </aside>

@@ -1,8 +1,37 @@
-import type { CaptionItem, CaptionStyleId, PromptScene, PromptThemeId } from '../types';
+import type {
+  BrandFontId,
+  BrandKit,
+  CaptionItem,
+  CaptionStyleId,
+  PromptScene,
+  PromptThemeId,
+} from '../types';
 import { clamp } from './format';
 
 export const APP_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Tamil", "Latha", Inter, Arial, sans-serif';
+
+export const DEFAULT_BRAND_KIT: BrandKit = {
+  watermarkText: 'NEXA AI EDIT',
+  accentColor: '#ffd60a',
+  logoDataUrl: null,
+  logoCorner: 'tr',
+  logoScale: 100,
+  fontId: 'system',
+};
+
+export function resolveFontStack(fontId: BrandFontId): string {
+  switch (fontId) {
+    case 'impact':
+      return 'Impact, "Arial Black", "Noto Sans Tamil", sans-serif';
+    case 'serif':
+      return 'Georgia, "Times New Roman", "Noto Sans Tamil", serif';
+    case 'mono':
+      return 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Tamil", monospace';
+    default:
+      return APP_FONT_STACK;
+  }
+}
 
 export interface RenderOptions {
   mode: 'demo' | 'video';
@@ -14,8 +43,40 @@ export interface RenderOptions {
   fontSize: number;
   watermark: boolean;
   wordHighlight: boolean;
+  autoZoom?: boolean;
+  zoomStrength?: number; // e.g. 12 => up to 1.12x
+  brandKit?: BrandKit;
+  logoImg?: HTMLImageElement | null;
   captions: CaptionItem[];
   waveform: Float32Array;
+}
+
+/**
+ * Computes a smooth dynamic punch-in zoom factor (1.0 .. 1 + strength/100)
+ * based on a smoothed waveform energy window around the current playhead.
+ */
+export function computeAutoZoomFactor(
+  waveform: Float32Array,
+  time: number,
+  enabled: boolean,
+  strengthPct: number,
+): number {
+  if (!enabled || !waveform.length || strengthPct <= 0) return 1;
+  const center = Math.floor(time * 10);
+  let sum = 0;
+  let count = 0;
+  // Smooth over ~0.7s window so zoom feels cinematic instead of jittery
+  for (let i = center - 3; i <= center + 3; i++) {
+    if (i >= 0 && i < waveform.length) {
+      sum += waveform[i];
+      count++;
+    }
+  }
+  const avg = count ? sum / count : 0;
+  const trigger = clamp((avg - 0.38) / 0.42, 0, 1);
+  // Ease-out quadratic curve
+  const eased = trigger * (2 - trigger);
+  return 1 + (strengthPct / 100) * eased;
 }
 
 export function wrapLines(
@@ -144,9 +205,11 @@ function drawCaption(
   const isShort = h > w;
   const baseSize = (isShort ? 34 : 30) * (opts.fontSize / 100);
   const maxWidth = w * (isShort ? 0.84 : 0.76);
+  const kit = opts.brandKit ?? DEFAULT_BRAND_KIT;
+  const fontStack = resolveFontStack(kit.fontId);
 
   ctx.save();
-  ctx.font = `${opts.style === 'minimal' ? '650' : '850'} ${Math.round(baseSize)}px ${APP_FONT_STACK}`;
+  ctx.font = `${opts.style === 'minimal' ? '650' : '850'} ${Math.round(baseSize)}px ${fontStack}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
@@ -193,7 +256,7 @@ function drawCaption(
         ctx.strokeStyle = '#000';
         ctx.lineJoin = 'round';
         ctx.strokeText(word, x, y);
-        ctx.fillStyle = isActive ? '#ffd60a' : '#ffffff';
+        ctx.fillStyle = isActive ? kit.accentColor : '#ffffff';
         ctx.fillText(word, x, y);
       } else if (opts.style === 'tamil') {
         ctx.lineWidth = Math.max(4, baseSize * 0.16);
@@ -203,7 +266,7 @@ function drawCaption(
         ctx.fillStyle = isActive ? '#5ef2c2' : '#f7fffc';
         ctx.fillText(word, x, y);
       } else {
-        ctx.fillStyle = isActive && opts.style === 'minimal' ? '#7ee8ff' : '#ffffff';
+        ctx.fillStyle = isActive && opts.style === 'minimal' ? kit.accentColor : '#ffffff';
         ctx.fillText(word, x, y);
       }
       x += ww;
@@ -214,6 +277,47 @@ function drawCaption(
   ctx.restore();
 }
 
+function drawBrandOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  kit: BrandKit,
+  logoImg: HTMLImageElement | null | undefined,
+  showTextWatermark: boolean,
+) {
+  const pad = Math.round(Math.min(w, h) * 0.032);
+  const corner = kit.logoCorner;
+  const isLeft = corner === 'tl' || corner === 'bl';
+  const isTop = corner === 'tl' || corner === 'tr';
+
+  if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+    const targetH = Math.round(Math.min(w, h) * 0.085 * (kit.logoScale / 100));
+    const ratio = logoImg.naturalWidth / logoImg.naturalHeight;
+    const drawW = Math.round(targetH * ratio);
+    const x = isLeft ? pad : w - pad - drawW;
+    const y = isTop ? pad : h - pad - targetH;
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 10;
+    ctx.drawImage(logoImg, x, y, drawW, targetH);
+    ctx.restore();
+    return;
+  }
+
+  if (showTextWatermark && kit.watermarkText.trim()) {
+    ctx.save();
+    ctx.font = `700 ${Math.max(12, Math.round(w * 0.019))}px ${APP_FONT_STACK}`;
+    ctx.textAlign = isLeft ? 'left' : 'right';
+    ctx.textBaseline = isTop ? 'top' : 'bottom';
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.shadowColor = 'rgba(0,0,0,0.65)';
+    ctx.shadowBlur = 6;
+    ctx.fillText(kit.watermarkText.trim(), isLeft ? pad : w - pad, isTop ? pad : h - pad);
+    ctx.restore();
+  }
+}
+
 export function renderStudioFrame(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -222,6 +326,20 @@ export function renderStudioFrame(
 ): void {
   ctx.save();
   ctx.clearRect(0, 0, w, h);
+
+  // Dynamic Auto Punch-In Zoom on energetic moments
+  const zoom = computeAutoZoomFactor(
+    opts.waveform,
+    opts.time,
+    Boolean(opts.autoZoom),
+    opts.zoomStrength ?? 12,
+  );
+  if (zoom > 1.001) {
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-w / 2, -h / 2);
+  }
 
   if (opts.mode === 'video' && opts.videoEl && opts.videoEl.readyState >= 2) {
     const vw = opts.videoEl.videoWidth || 16;
@@ -244,6 +362,10 @@ export function renderStudioFrame(
     drawSyntheticDemoFrame(ctx, w, h, opts.time, opts.waveform, opts.cropX);
   }
 
+  if (zoom > 1.001) {
+    ctx.restore();
+  }
+
   const activeCap = opts.captions.find(
     (c) => !c.cut && opts.time >= c.start && opts.time <= c.end,
   );
@@ -251,19 +373,107 @@ export function renderStudioFrame(
     drawCaption(ctx, w, h, activeCap, opts);
   }
 
-  if (opts.watermark) {
+  const kit = opts.brandKit ?? DEFAULT_BRAND_KIT;
+  drawBrandOverlay(ctx, w, h, kit, opts.logoImg, opts.watermark);
+  ctx.restore();
+}
+
+/**
+ * Generates a 1280x720 YouTube-ready PNG thumbnail from the current frame
+ * with bold title typography, accent pill badge, and cinematic vignette.
+ */
+export function renderThumbnailBlob(
+  opts: RenderOptions,
+  title: string,
+  badge: string,
+): Promise<Blob | null> {
+  const W = 1280;
+  const H = 720;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Promise.resolve(null);
+
+  const kit = opts.brandKit ?? DEFAULT_BRAND_KIT;
+
+  // Draw clean video frame (no caption overlay, no small watermark)
+  if (opts.mode === 'video' && opts.videoEl && opts.videoEl.readyState >= 2) {
+    const vw = opts.videoEl.videoWidth || 16;
+    const vh = opts.videoEl.videoHeight || 9;
+    const vRatio = vw / vh;
+    const cRatio = W / H;
+    let sx = 0;
+    let sy = 0;
+    let sw = vw;
+    let sh = vh;
+    if (vRatio > cRatio) {
+      sw = vh * cRatio;
+      sx = (vw - sw) * (opts.cropX / 100);
+    } else {
+      sh = vw / cRatio;
+      sy = (vh - sh) * 0.5;
+    }
+    ctx.drawImage(opts.videoEl, sx, sy, sw, sh, 0, 0, W, H);
+  } else {
+    drawSyntheticDemoFrame(ctx, W, H, opts.time, opts.waveform, opts.cropX);
+  }
+
+  // Dark gradient scrim for crisp YouTube title readability
+  const scrim = ctx.createLinearGradient(0, H * 0.25, 0, H);
+  scrim.addColorStop(0, 'rgba(6, 8, 16, 0.12)');
+  scrim.addColorStop(0.65, 'rgba(6, 8, 16, 0.62)');
+  scrim.addColorStop(1, 'rgba(6, 8, 16, 0.92)');
+  ctx.fillStyle = scrim;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle accent border frame
+  ctx.strokeStyle = kit.accentColor;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, W - 10, H - 10);
+
+  // Badge pill top-left
+  if (badge.trim()) {
     ctx.save();
-    const pad = Math.round(w * 0.025);
-    ctx.font = `700 ${Math.max(12, Math.round(w * 0.019))}px ${APP_FONT_STACK}`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.shadowColor = 'rgba(0,0,0,0.65)';
-    ctx.shadowBlur = 6;
-    ctx.fillText('NEXA AI EDIT', w - pad, pad);
+    const label = badge.trim().toUpperCase();
+    ctx.font = `900 32px ${APP_FONT_STACK}`;
+    const bw = ctx.measureText(label).width + 48;
+    ctx.fillStyle = kit.accentColor;
+    ctx.beginPath();
+    ctx.roundRect(48, 44, bw, 58, 14);
+    ctx.fill();
+    ctx.fillStyle = '#090b10';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 72, 74);
     ctx.restore();
   }
+
+  // Bold title text bottom-left
+  const headline = (title.trim() || 'WATCH THIS BEFORE EDITING!').toUpperCase();
+  ctx.save();
+  ctx.font = `900 88px ${resolveFontStack(kit.fontId === 'system' ? 'impact' : kit.fontId)}`;
+  ctx.textBaseline = 'bottom';
+  ctx.textAlign = 'left';
+  const { lines } = wrapLines(ctx, headline, W - 110);
+  const lineH = 98;
+  const shown = lines.slice(0, 3);
+  let y = H - 54 - (shown.length - 1) * lineH;
+  for (let i = 0; i < shown.length; i++) {
+    const str = shown[i].join(' ');
+    ctx.lineWidth = 16;
+    ctx.strokeStyle = '#000';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(str, 52, y);
+    ctx.fillStyle = i === shown.length - 1 ? kit.accentColor : '#ffffff';
+    ctx.fillText(str, 52, y);
+    y += lineH;
+  }
   ctx.restore();
+
+  // Brand logo or watermark top-right
+  drawBrandOverlay(ctx, W, H, { ...kit, logoCorner: 'tr' }, opts.logoImg, true);
+
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 0.96));
 }
 
 export const PROMPT_THEMES: Record<PromptThemeId, [string, string, string, string]> = {
