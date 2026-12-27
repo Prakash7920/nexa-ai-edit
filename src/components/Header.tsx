@@ -1,14 +1,20 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Clapperboard,
   Download,
   FolderOpen,
+  MonitorDown,
   Save,
   Scissors,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import type { ViewMode } from '../types';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 interface HeaderProps {
   view: ViewMode;
@@ -27,6 +33,29 @@ export const Header: React.FC<HeaderProps> = ({
   onSaveProject,
   onOpenExport,
 }) => {
+  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallEvent(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallEvent(null);
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstall = async () => {
+    if (!installEvent) return;
+    await installEvent.prompt();
+    await installEvent.userChoice.catch(() => {});
+    setInstallEvent(null);
+  };
+
   return (
     <header>
       <div className="brand">
@@ -44,7 +73,7 @@ export const Header: React.FC<HeaderProps> = ({
             Nexa AI Edit <span className="ai-pill">No API</span>
           </div>
           <div className="brand-sub">
-            <span className="dot-live" /> Offline Whisper + FFmpeg WASM · ₹0 Cost
+            <span className="dot-live" /> Offline PWA · Whisper + FFmpeg WASM · ₹0
           </div>
         </div>
       </div>
@@ -71,6 +100,15 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="header-actions">
+        {installEvent && (
+          <button
+            className="btn-cyan"
+            onClick={handleInstall}
+            title="Install Nexa AI Edit as an offline desktop/mobile app"
+          >
+            <MonitorDown size={14} /> Install App
+          </button>
+        )}
         <button onClick={onUploadVideo} title="Load any local MP4/WebM (never uploaded)">
           <Upload size={14} /> Upload
         </button>

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Film, Loader2, Upload, X } from 'lucide-react';
 import type {
   AspectRatio,
+  BgmSettings,
   BrandKit,
   CaptionItem,
   CaptionStyleId,
@@ -32,11 +33,69 @@ interface ExportModalProps {
   zoomStrength: number;
   brandKit: BrandKit;
   logoImg: HTMLImageElement | null;
+  bgm: BgmSettings;
+  bgmFile: File | null;
   captions: CaptionItem[];
   cuts: CutRegion[];
   waveform: Float32Array;
   onBeforeExport: () => void;
   onToast: (msg: string, type?: 'ok' | 'warn' | 'err') => void;
+}
+
+function drawCoverVideo(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  w: number,
+  h: number,
+) {
+  const vw = video.videoWidth || 16;
+  const vh = video.videoHeight || 9;
+  const vRatio = vw / vh;
+  const cRatio = w / h;
+  let sx = 0;
+  let sy = 0;
+  let sw = vw;
+  let sh = vh;
+  if (vRatio > cRatio) {
+    sw = vh * cRatio;
+    sx = (vw - sw) / 2;
+  } else {
+    sh = vw / cRatio;
+    sy = (vh - sh) / 2;
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+}
+
+async function recordExtraClip(
+  file: File,
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  onLabel: (msg: string) => void,
+  label: string,
+): Promise<void> {
+  const url = URL.createObjectURL(file);
+  const clipVid = document.createElement('video');
+  clipVid.src = url;
+  clipVid.playsInline = true;
+  clipVid.muted = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      clipVid.onloadedmetadata = () => resolve();
+      clipVid.onerror = () => reject(new Error(`Could not load ${label} clip`));
+    });
+    const dur = Math.max(0.2, Math.min(30, clipVid.duration || 3));
+    onLabel(`Rendering ${label} clip (${dur.toFixed(1)}s)...`);
+    await clipVid.play().catch(() => {});
+    while (!clipVid.ended && clipVid.currentTime < dur) {
+      drawCoverVideo(ctx, clipVid, w, h);
+      await new Promise((r) => setTimeout(r, 33));
+    }
+    clipVid.pause();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -58,6 +117,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   zoomStrength,
   brandKit,
   logoImg,
+  bgm,
+  bgmFile,
   captions,
   cuts,
   waveform,
@@ -68,9 +129,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     exportRange ? '9:16' : 'current',
   );
   const [format, setFormat] = useState<'mp4' | 'webm'>('mp4');
+  const [mixBgm, setMixBgm] = useState(true);
+  const [introFile, setIntroFile] = useState<File | null>(null);
+  const [outroFile, setOutroFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
+
+  const introInputRef = useRef<HTMLInputElement | null>(null);
+  const outroInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open && !busy) {
@@ -92,7 +159,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     onBeforeExport();
     setBusy(true);
     setProgress(0);
-    setStatusMsg('Recording composed frames...');
+    setStatusMsg('Preparing video & audio mixer...');
+
+    let audioCtx: AudioContext | null = null;
+    let bgmSource: AudioBufferSourceNode | null = null;
+    let bgmGain: GainNode | null = null;
 
     try {
       const resolvedAspect = outAspect === 'current' ? aspect : outAspect;
@@ -103,9 +174,46 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       if (!oCtx) throw new Error('Canvas 2D context unavailable');
 
       const stream = off.captureStream(30);
+
+      // Prepare Web Audio mixer for exported BGM + auto-ducking
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const shouldMixBgm = Boolean(mixBgm && bgmFile && bgm.name && AudioCtxCtor);
+
+      if (shouldMixBgm && bgmFile) {
+        try {
+          audioCtx = new AudioCtxCtor();
+          const dest = audioCtx.createMediaStreamDestination();
+          const rawBuf = await bgmFile.arrayBuffer();
+          const decoded = await audioCtx.decodeAudioData(rawBuf);
+
+          bgmSource = audioCtx.createBufferSource();
+          bgmSource.buffer = decoded;
+          bgmSource.loop = bgm.loop;
+
+          bgmGain = audioCtx.createGain();
+          bgmGain.gain.value = Math.max(0, Math.min(1, bgm.volume / 100));
+          bgmSource.connect(bgmGain);
+          bgmGain.connect(dest);
+          bgmSource.start(0);
+
+          dest.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+        } catch {
+          onToast('BGM could not be mixed into export; continuing without BGM.', 'warn');
+          await audioCtx?.close().catch(() => {});
+          audioCtx = null;
+          bgmSource = null;
+          bgmGain = null;
+        }
+      }
+
+      // Attach main video audio track if present
       if (mode === 'video' && videoEl && 'captureStream' in videoEl) {
         try {
-          const vStream = (videoEl as HTMLVideoElement & { captureStream: () => MediaStream }).captureStream();
+          const vStream = (
+            videoEl as HTMLVideoElement & { captureStream: () => MediaStream }
+          ).captureStream();
           vStream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
         } catch {
           // Audio track attach is optional when restricted
@@ -145,7 +253,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       });
 
       recorder.start();
-      const speed = mode === 'video' ? 1 : 2.2;
+
+      // 1. Optional Intro clip
+      if (introFile) {
+        await recordExtraClip(introFile, oCtx, off.width, off.height, setStatusMsg, 'intro');
+      }
+
+      // 2. Main edited timeline (real-time if BGM or video audio active, 2.2x fast otherwise)
+      setStatusMsg('Recording main timeline...');
+      const speed = mode === 'video' || bgmSource ? 1 : 2.2;
       let rendered = 0;
 
       for (const seg of segs) {
@@ -166,6 +282,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             cur += dt * speed;
             rendered += dt * speed;
           }
+
+          // Smooth auto-ducking on mixed BGM GainNode
+          if (bgmGain && audioCtx) {
+            const bin = Math.min(waveform.length - 1, Math.max(0, Math.floor(cur * 10)));
+            const speaking = (waveform[bin] ?? 0) > 0.2;
+            const baseVol = Math.max(0, Math.min(1, bgm.volume / 100));
+            const targetVol = bgm.ducking && speaking ? baseVol * (bgm.duckLevel / 100) : baseVol;
+            bgmGain.gain.setTargetAtTime(targetVol, audioCtx.currentTime, 0.08);
+          }
+
           renderStudioFrame(oCtx, off.width, off.height, {
             mode,
             videoEl,
@@ -183,15 +309,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             captions,
             waveform,
           });
-          const rawPct = ((mode === 'video' ? cur - rangeStart : rendered) / keptTotal) * (format === 'mp4' ? 50 : 98);
-          setProgress(Math.min(format === 'mp4' ? 50 : 98, Math.round(rawPct)));
+          const rawPct =
+            ((mode === 'video' ? cur - rangeStart : rendered) / keptTotal) *
+            (format === 'mp4' ? 50 : 96);
+          setProgress(Math.min(format === 'mp4' ? 50 : 96, Math.round(rawPct)));
           await new Promise((r) => setTimeout(r, 33));
         }
         if (mode === 'video' && videoEl) videoEl.pause();
       }
 
+      // 3. Optional Outro clip
+      if (outroFile) {
+        await recordExtraClip(outroFile, oCtx, off.width, off.height, setStatusMsg, 'outro');
+      }
+
+      try {
+        bgmSource?.stop();
+      } catch {
+        // ignore if already stopped
+      }
       recorder.stop();
       const webmBlob = await stopPromise;
+
+      if (audioCtx) {
+        await audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
 
       const baseName = exportRange ? 'nexa-viral-short' : 'nexa-ai-edit-export';
       if (format === 'mp4') {
@@ -203,7 +346,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           downloadBlob(mp4Blob, `${baseName}.mp4`);
           onToast(`Exported ${baseName}.mp4 (${(mp4Blob.size / 1024 / 1024).toFixed(2)} MB)!`, 'ok');
         } catch (err) {
-          // Graceful fallback to instant WebM download
           downloadBlob(webmBlob, `${baseName}.webm`);
           onToast(
             `MP4 WASM unavailable (${err instanceof Error ? err.message : 'offline'}), saved .webm instead!`,
@@ -218,6 +360,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Export failed.', 'err');
+      if (audioCtx) await audioCtx.close().catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -225,6 +368,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   return (
     <div className="modal-backdrop">
+      <input
+        ref={introInputRef}
+        type="file"
+        className="hidden-input"
+        accept="video/*"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) setIntroFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={outroInputRef}
+        type="file"
+        className="hidden-input"
+        accept="video/*"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) setOutroFile(f);
+          e.target.value = '';
+        }}
+      />
       <div className="modal">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 style={{ margin: 0, fontSize: 17 }}>Export from Nexa AI Edit</h3>
@@ -272,6 +437,58 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             value={exportRange ? exportRange.label : 'Full Timeline (cuts skipped)'}
           />
         </div>
+
+        {/* Multi-Clip Intro / Outro Joiner */}
+        <div className="cap-card" style={{ gap: 6 }}>
+          <div className="panel-title">
+            <Film size={12} /> Multi-Clip Intro / Outro Joiner (Optional)
+          </div>
+          <div className="field-row">
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                className="btn-sm"
+                style={{ flex: 1, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => introInputRef.current?.click()}
+              >
+                <Upload size={11} /> {introFile ? 'Intro Ready' : 'Add Intro'}
+              </button>
+              {introFile && (
+                <button className="btn-sm btn-icon btn-danger" disabled={busy} onClick={() => setIntroFile(null)}>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                className="btn-sm"
+                style={{ flex: 1, justifyContent: 'center' }}
+                disabled={busy}
+                onClick={() => outroInputRef.current?.click()}
+              >
+                <Upload size={11} /> {outroFile ? 'Outro Ready' : 'Add Outro'}
+              </button>
+              {outroFile && (
+                <button className="btn-sm btn-icon btn-danger" disabled={busy} onClick={() => setOutroFile(null)}>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* BGM Export Mix Toggle */}
+        {bgmFile && bgm.name && (
+          <label style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={mixBgm}
+              disabled={busy}
+              onChange={(e) => setMixBgm(e.target.checked)}
+            />
+            Mix BGM into exported video (with auto-ducking): <strong>{bgm.name}</strong>
+          </label>
+        )}
 
         <button
           className="btn-primary"

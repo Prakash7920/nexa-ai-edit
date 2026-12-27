@@ -30,6 +30,11 @@ No backend servers, no paid API keys, no cloud video uploads — everything runs
   - **Local Background Music (BGM) Mixer** — load any royalty-free MP3/WAV with volume, loop, and real-time **auto-ducking** while speaking
   - **Brand Kit & Logo Watermark** — custom PNG logo overlay (4 corner positions + scale), custom watermark text, font picker (System/Tamil, Impact, Serif, Mono), and accent highlight color
   - **1-Click YouTube Thumbnail Frame Grabber** — exports a sharp `1280×720` PNG thumbnail with bold title typography & badge pill
+- **Phase 4 Launch & Creator Growth**
+  - **BGM Mixed Into Export** — `Web Audio API` `MediaStreamDestination` + `GainNode` auto-ducking baked directly into exported `.mp4`/`.webm`
+  - **Multi-Clip Intro / Outro Joiner** — attach optional local Intro & Outro video clips inside the Export modal
+  - **Local YouTube SEO Pack Generator** — transcript-based clickable titles, chaptered description, hashtags & tags with 1-click Copy (zero API)
+  - **Installable Offline PWA** — `manifest.webmanifest`, vector app icon, same-origin service worker & `Install App` button
 
 ## Quick Start
 

@@ -62,6 +62,7 @@ export function App() {
     duckLevel: 25,
     loop: true,
   });
+  const [bgmFile, setBgmFile] = useState<File | null>(null);
   const [captions, setCaptions] = useState<CaptionItem[]>(DEFAULT_CAPTIONS);
   const [cuts, setCuts] = useState<CutRegion[]>([]);
   const [waveform, setWaveform] = useState<Float32Array>(() =>
@@ -393,6 +394,7 @@ export function App() {
       bgmAudioRef.current.src = url;
       bgmAudioRef.current.load();
     }
+    setBgmFile(file);
     setBgm((prev) => ({ ...prev, name: file.name }));
     addToast(`BGM "${file.name}" loaded (auto-ducking ready)!`, 'ok');
   };
@@ -406,6 +408,7 @@ export function App() {
       URL.revokeObjectURL(bgmUrlRef.current);
       bgmUrlRef.current = null;
     }
+    setBgmFile(null);
     setBgm((prev) => ({ ...prev, name: null }));
     addToast('Removed background music.', 'ok');
   };
@@ -570,6 +573,8 @@ export function App() {
       {view === 'clipper' && (
         <ViralClipper
           clips={viralClips}
+          captions={captions}
+          videoName={videoName}
           targetLen={clipTargetLen}
           onChangeTargetLen={setClipTargetLen}
           onScan={() => handleScanClips(clipTargetLen)}
@@ -588,6 +593,7 @@ export function App() {
             });
             setExportOpen(true);
           }}
+          onToast={addToast}
         />
       )}
 
@@ -612,6 +618,8 @@ export function App() {
         zoomStrength={zoomStrength}
         brandKit={brandKit}
         logoImg={logoImg}
+        bgm={bgm}
+        bgmFile={bgmFile}
         captions={captions}
         cuts={cuts}
         waveform={waveform}
